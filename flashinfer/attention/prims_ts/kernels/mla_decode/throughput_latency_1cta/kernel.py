@@ -1851,6 +1851,7 @@ class ThroughputLatencyMlaDecodeTs(Nvfp4KVConfig):
         self.direct_sparse = False
         self.assume_valid_prefix = False
         self.direct_sparse_capacities = (0, 0)
+        self.use_pdl = True
 
         cfg = self._make_config()
         # Parallel standalone reduction requires a fixed split profile and a
@@ -2032,7 +2033,10 @@ class ThroughputLatencyMlaDecodeTs(Nvfp4KVConfig):
             extra_kv_cache_format=self.extra_kv_cache_format,
         )
         cfg = dataclass_replace(
-            cfg, cp_world=self.cp_world, cp_interleave_size=self.cp_interleave_size
+            cfg,
+            cp_world=self.cp_world,
+            cp_interleave_size=self.cp_interleave_size,
+            use_pdl=self.use_pdl,
         )
         if self.sparse_profile is not None:
             cfg = configure_sparse_mla(
@@ -2558,7 +2562,7 @@ class ThroughputLatencyMlaDecodeTs(Nvfp4KVConfig):
             cluster=cluster_shape,
             stream=stream,
             min_blocks_per_mp=1,
-            use_pdl=acc_o is not None,
+            use_pdl=acc_o is not None and cfg.use_pdl,
         )
         if cutlass.const_expr(acc_o is not None):
             if cutlass.const_expr(
@@ -2607,7 +2611,7 @@ class ThroughputLatencyMlaDecodeTs(Nvfp4KVConfig):
                         block=[reduction_threads, 1, 1],
                         stream=stream,
                         min_blocks_per_mp=1,
-                        use_pdl=True,
+                        use_pdl=cfg.use_pdl,
                     )
                 else:
                     parallel_reducer.launch(
@@ -2616,7 +2620,7 @@ class ThroughputLatencyMlaDecodeTs(Nvfp4KVConfig):
                         cluster=reduction_cluster,
                         stream=stream,
                         min_blocks_per_mp=1,
-                        use_pdl=True,
+                        use_pdl=cfg.use_pdl,
                     )
                 return
             (
@@ -2653,7 +2657,7 @@ class ThroughputLatencyMlaDecodeTs(Nvfp4KVConfig):
                 smem=reduction_smem,
                 stream=stream,
                 min_blocks_per_mp=1,
-                use_pdl=True,
+                use_pdl=cfg.use_pdl,
             )
 
     @cute.kernel
@@ -2688,7 +2692,7 @@ class ThroughputLatencyMlaDecodeTs(Nvfp4KVConfig):
     ):
         """Execute one flat-Q, batch, KV-split, and V head-dimension tile."""
         cfg = self.runtime_config(max_q_len)
-        if cutlass.const_expr(acc_o is not None):
+        if cutlass.const_expr(acc_o is not None and cfg.use_pdl):
             # Match the PDL launch before reading live metadata or sparse scales.
             prims.griddepcontrol(kind=prims.GridDepAction.WAIT)
 
@@ -2985,7 +2989,7 @@ class ThroughputLatencyMlaDecodeTs(Nvfp4KVConfig):
                 cfg.tmem_alloc_cols,
                 group=prims.CTAGroup.CTA_1,
             )
-        if cutlass.const_expr(acc_o is not None):
+        if cutlass.const_expr(acc_o is not None and cfg.use_pdl):
             # Every CTA in the producer grid must release the dependent
             # reducer, including runtime-padded Q/split CTAs that skipped the
             # task graph. One elected thread emits the convergent CTA signal.
